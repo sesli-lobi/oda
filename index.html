@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sesli Sohbet</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+         font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: #111418; color: #e8eaed; }
+  .kart { width: min(92vw, 420px); text-align: center; padding: 32px 24px; background: #1b1f24;
+          border-radius: 16px; box-shadow: 0 8px 30px rgba(0,0,0,.4); }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .oda { color: #9aa0a6; font-size: 14px; margin-bottom: 24px; }
+  .durum { font-size: 15px; margin: 16px 0; min-height: 22px; }
+  .sayi { font-size: 48px; font-weight: 700; }
+  .etiket { color: #9aa0a6; font-size: 13px; }
+  .katilimcilar { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin: 20px 0; }
+  .kisi { width: 44px; height: 44px; border-radius: 50%; background: #2d333b; display: flex;
+          align-items: center; justify-content: center; font-size: 20px; transition: box-shadow .1s; }
+  .kisi.konusuyor { box-shadow: 0 0 0 3px #34a853; }
+  button { border: 0; border-radius: 999px; padding: 12px 22px; font-size: 15px; cursor: pointer;
+           margin: 6px; color: #fff; background: #3c4043; }
+  button.kirmizi { background: #d93025; }
+  button.yesil { background: #1e8e3e; }
+  #sesAc { display: none; }
+</style>
+</head>
+<body>
+<div class="kart">
+  <h1>🎙️ Sesli Sohbet</h1>
+  <div class="oda" id="odaAdi"></div>
+  <div class="sayi" id="sayi">1</div>
+  <div class="etiket">kişi odada</div>
+  <div class="katilimcilar" id="katilimcilar"></div>
+  <div class="durum" id="durum">Bağlanılıyor…</div>
+  <button id="sesAc" class="yesil">🔊 Sesi aç</button>
+  <button id="mikrofon">🎤 Mikrofon açık</button>
+  <button id="ayril" class="kirmizi">Ayrıl</button>
+</div>
+
+<script type="module">
+import { joinRoom } from 'https://esm.run/trystero@0.27.0'
+
+// Oda adı linkten alınır: .../sesli/?oda=toplanti  (yoksa "genel")
+const params = new URLSearchParams(location.search)
+const odaAdi = (params.get('oda') || 'genel').trim().toLowerCase()
+document.getElementById('odaAdi').textContent = 'Oda: ' + odaAdi
+
+const durumEl = document.getElementById('durum')
+const sayiEl = document.getElementById('sayi')
+const listeEl = document.getElementById('katilimcilar')
+const sesAcBtn = document.getElementById('sesAc')
+const mikBtn = document.getElementById('mikrofon')
+const ayrilBtn = document.getElementById('ayril')
+
+const sesler = new Map()   // userId -> <audio>
+const kisiler = new Map()  // userId -> avatar div
+const emojiler = ['🦊','🐼','🐯','🐸','🐙','🦉','🐬','🐢','🦁','🐨','🐧','🦄']
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)()
+
+function emojiFor(id) {
+  let h = 0; for (const c of id) h = (h * 31 + c.charCodeAt(0)) >>> 0
+  return emojiler[h % emojiler.length]
+}
+
+function kisiEkle(id, ben = false) {
+  if (kisiler.has(id)) return kisiler.get(id)
+  const d = document.createElement('div')
+  d.className = 'kisi'
+  d.textContent = emojiFor(id)
+  d.title = ben ? 'Sen' : 'Katılımcı'
+  if (ben) d.style.outline = '2px solid #8ab4f8'
+  listeEl.appendChild(d)
+  kisiler.set(id, d)
+  sayiEl.textContent = kisiler.size
+  return d
+}
+
+function kisiSil(id) {
+  kisiler.get(id)?.remove(); kisiler.delete(id)
+  sesler.get(id)?.remove(); sesler.delete(id)
+  sayiEl.textContent = kisiler.size
+}
+
+// Konuşan kişinin halkasını yak
+function konusmaIzle(stream, el) {
+  try {
+    const src = audioCtx.createMediaStreamSource(stream)
+    const an = audioCtx.createAnalyser(); an.fftSize = 512
+    src.connect(an)
+    const buf = new Uint8Array(an.fftSize)
+    const dongu = () => {
+      if (!el.isConnected) return
+      an.getByteTimeDomainData(buf)
+      let t = 0; for (const v of buf) t += Math.abs(v - 128)
+      el.classList.toggle('konusuyor', t / buf.length > 4)
+      requestAnimationFrame(dongu)
+    }
+    dongu()
+  } catch {}
+}
+
+async function sesleriBaslat() {
+  try {
+    await audioCtx.resume()
+    for (const a of sesler.values()) await a.play()
+    sesAcBtn.style.display = 'none'
+  } catch {
+    sesAcBtn.style.display = 'inline-block'
+  }
+}
+sesAcBtn.onclick = sesleriBaslat
+document.addEventListener('click', () => audioCtx.resume(), { once: true })
+
+let mikrofon
+
+function hataMesaji(e) {
+  const ad = e && e.name
+  if (ad === 'NotAllowedError' || ad === 'SecurityError')
+    return '⚠️ Mikrofon izni engelli. Adres çubuğundaki 🔒 simgesine tıkla → Mikrofon: İzin ver, sonra aşağıdaki düğmeye bas.'
+  if (ad === 'NotFoundError' || ad === 'OverconstrainedError')
+    return '⚠️ Bu cihazda mikrofon bulunamadı. Mikrofon/kulaklık takıp aşağıdaki düğmeye bas.'
+  if (ad === 'NotReadableError' || ad === 'AbortError')
+    return '⚠️ Mikrofon başka bir program tarafından kullanılıyor (Zoom, Teams vb.). Onu kapatıp aşağıdaki düğmeye bas.'
+  return '⚠️ Mikrofon açılamadı (' + (ad || 'bilinmeyen hata') + '). Aşağıdaki düğmeye bas.'
+}
+
+async function mikrofonAl() {
+  try {
+    mikrofon = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+    })
+    mikBtn.textContent = '🎤 Mikrofon açık'
+    mikBtn.classList.remove('yesil', 'kirmizi')
+    return true
+  } catch (e) {
+    console.warn('Mikrofon hatası:', e)
+    durumEl.textContent = hataMesaji(e)
+    mikBtn.textContent = '🎤 Mikrofonu aç'
+    mikBtn.classList.add('yesil')
+    return false
+  }
+}
+
+await mikrofonAl()
+
+const room = joinRoom({ appId: 'sesli-sohbet-x7q2k9-v1' }, odaAdi)
+const { userId: benimId } = await room.getSelf()
+const benimKutu = kisiEkle(benimId, true)
+async function mikrofonuYayinla() {
+  konusmaIzle(mikrofon, benimKutu)
+  await room.addStream(mikrofon)
+  durumEl.textContent = kisiler.size > 1 ? '✅ Bağlandın, konuşabilirsin.' : 'Odadasın. Başkalarını bekliyorsun…'
+}
+if (mikrofon) await mikrofonuYayinla()
+
+room.onUserJoin(({ userId }) => {
+  kisiEkle(userId)
+  durumEl.textContent = '✅ Bağlandın, konuşabilirsin.'
+  if (mikrofon) room.addStream(mikrofon, { target: userId })
+})
+
+room.onUserLeave(({ userId }) => {
+  kisiSil(userId)
+  if (kisiler.size === 1) durumEl.textContent = 'Odada yalnızsın.'
+})
+
+room.onPeerStream((stream, { userId }) => {
+  const el = kisiEkle(userId)
+  sesler.get(userId)?.remove()
+  const a = document.createElement('audio')
+  a.autoplay = true
+  a.playsInline = true
+  a.srcObject = stream
+  document.body.appendChild(a)
+  sesler.set(userId, a)
+  konusmaIzle(stream, el)
+  durumEl.textContent = '✅ Bağlandın, konuşabilirsin.'
+  sesleriBaslat()
+})
+
+mikBtn.onclick = async () => {
+  if (!mikrofon) {
+    await audioCtx.resume()
+    if (await mikrofonAl()) await mikrofonuYayinla()
+    return
+  }
+  const t = mikrofon.getAudioTracks()[0]
+  t.enabled = !t.enabled
+  mikBtn.textContent = t.enabled ? '🎤 Mikrofon açık' : '🔇 Mikrofon kapalı'
+  mikBtn.classList.toggle('kirmizi', !t.enabled)
+}
+
+ayrilBtn.onclick = async () => {
+  await room.leave()
+  mikrofon?.getTracks().forEach(t => t.stop())
+  for (const a of sesler.values()) a.remove()
+  durumEl.textContent = 'Odadan ayrıldın. Tekrar girmek için sayfayı yenile.'
+  mikBtn.disabled = ayrilBtn.disabled = true
+}
+
+window.addEventListener('beforeunload', () => room.leave())
+</script>
+</body>
+</html>
