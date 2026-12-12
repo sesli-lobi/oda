@@ -114,6 +114,20 @@ async function sesleriBaslat() {
 sesAcBtn.onclick = sesleriBaslat
 document.addEventListener('click', () => audioCtx.resume(), { once: true })
 
+// Açma/kapama anahtarı: durum.json içinde "acik": false ise oda kapalı
+try {
+  const r = await fetch('durum.json?t=' + Date.now(), { cache: 'no-store' })
+  const d = await r.json()
+  if (d.acik === false) {
+    durumEl.textContent = '🔒 Oda şu an kapalı.'
+    sayiEl.textContent = '–'
+    mikBtn.style.display = ayrilBtn.style.display = 'none'
+    throw new Error('kapali')
+  }
+} catch (e) {
+  if (e.message === 'kapali') throw e
+}
+
 let mikrofon
 
 function hataMesaji(e) {
